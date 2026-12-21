@@ -8,11 +8,28 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1026; }
   #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #game { touch-action: none; }
+  .ctl { position: fixed; z-index: 5; display: flex; gap: 10px; }
+  .ctl button { font: 700 15px system-ui, sans-serif; color: #fff6e6; background: rgba(16,14,34,.58);
+    border: 1px solid rgba(255,196,110,.65); border-radius: 999px; padding: 12px 20px; cursor: pointer;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+  .ctl button.active { background: rgba(217,84,43,.85); }
+  #touch { left: 50%; bottom: 16px; transform: translateX(-50%); }
+  #sys { left: 50%; top: 14px; transform: translateX(-50%); }
+  #sys button { padding: 7px 14px; font-size: 14px; }
 </style>
 </head>
 <body>
 <canvas id="game" aria-label="Dusk Canyon Flight: steer a small plane through glowing rings in a sunset canyon"></canvas>
 <p id="status" role="status" aria-live="polite"></p>
+<div class="ctl" id="sys">
+  <button id="btnPause" aria-label="Pause or resume">⏸ Pause</button>
+  <button id="btnSound" aria-label="Toggle sound">♪ Sound</button>
+</div>
+<div class="ctl" id="touch">
+  <button id="btnBrake" aria-label="Hold to brake">▼ BRAKE</button>
+  <button id="btnBoost" aria-label="Hold to boost">▲ BOOST</button>
+</div>
 <script>
 'use strict';
 /* Dusk Canyon Flight — an original offline browser flight game.
@@ -43,11 +60,15 @@ const state = {
   vx: 0, vy: 0, bank: 0, pitch: 0,
   speed: 0,                // knots, shown on the HUD
   score: 0, rings: 0, combo: 0, bestCombo: 0, lives: 3,
+  stars: 0, nearMiss: 0, comboPulse: 0, prop: 0,
+  touchBoost: false, touchBrake: false,
+  dragId: null, dragSX: 0, dragSY: 0, dragDX: 0, dragDY: 0,
   message: '', messageT: 0, flash: 0, shake: 0,
   mouseX: 0.5, mouseY: 0.5, mouseSeen: false,
 };
 const keys = new Set();
-let rings = [];
+let rings = [], pillars = [], balloons = [], stars = [];
+const particles = [], floaters = [];
 function makeRings() {
   rings = [];
   for (let i = 0; i < RING_TOTAL; i++) {
@@ -60,13 +81,43 @@ function makeRings() {
     });
   }
 }
-makeRings();
+/* Deterministic course furniture between the rings: rock pillars to dodge,
+   drifting balloons to slip past, and arcs of stars to collect. Obstacles sit
+   in the gaps between rings, offset from the centre line, so a ring approach
+   is never blocked. */
+function makeCourse() {
+  makeRings(); pillars = []; balloons = []; stars = [];
+  for (let i = 0; i < RING_TOTAL - 1; i++) {
+    const zc = 1325 + i * 850;
+    if (i % 2 === 0) {
+      balloons.push({ z: zc, x: (i % 4 === 2 ? -1 : 1) * (0.3 + hash(i * 13 + 5) * 0.28),
+        y: 0.48 + hash(i * 17 + 6) * 0.3, r: 0.19, phase: hash(i * 19 + 3) * 6.28, hit: false, passed: false });
+    } else {
+      pillars.push({ z: zc, x: (i % 4 === 3 ? -1 : 1) * (0.32 + hash(i * 13 + 5) * 0.3),
+        h: 0.4 + hash(i * 17 + 6) * 0.24, r: 0.17, hit: false, passed: false });
+    }
+    for (let k = 0; k < 3; k++) {
+      const t = (k + 1) / 4;
+      stars.push({ z: lerp(rings[i].z, rings[i + 1].z, t),
+        x: lerp(rings[i].x, rings[i + 1].x, t) + Math.sin(t * Math.PI) * 0.12 * (i % 2 ? -1 : 1),
+        y: lerp(rings[i].y, rings[i + 1].y, t) + Math.sin(t * Math.PI) * 0.08,
+        taken: false, passed: false, phase: hash(i * 29 + k * 7) * 6.28 });
+    }
+  }
+  for (let k = 0; k < 3; k++) {
+    const t = (k + 1) / 4;
+    stars.push({ z: lerp(150, rings[0].z, t), x: lerp(0, rings[0].x, t),
+      y: lerp(0.52, rings[0].y, t), taken: false, passed: false, phase: k * 2.1 });
+  }
+}
+makeCourse();
 const COURSE_END = 900 + RING_TOTAL * 850 + 700;
 
 function reset(full) {
   state.dist = 0; state.time = 0; state.x = 0; state.y = 0.52;
   state.vx = 0; state.vy = 0; state.speed = 118;
-  if (full) { state.score = 0; state.rings = 0; state.combo = 0; state.bestCombo = 0; state.lives = 3; makeRings(); }
+  if (full) { state.score = 0; state.rings = 0; state.combo = 0; state.bestCombo = 0; state.lives = 3;
+    state.stars = 0; state.nearMiss = 0; particles.length = 0; floaters.length = 0; makeCourse(); }
   state.message = ''; state.shake = 0;
 }
 function say(text) { state.message = text; state.messageT = 2.2; statusEl.textContent = text; }
@@ -83,18 +134,49 @@ window.addEventListener('keydown', (e) => {
   if (k === 'm') toggleSound();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
-window.addEventListener('mousemove', (e) => {
-  state.mouseX = e.clientX / Math.max(1, W);
-  state.mouseY = e.clientY / Math.max(1, H);
-  state.mouseSeen = true;
+window.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'mouse' && state.dragId === null) {
+    state.mouseX = e.clientX / Math.max(1, W);
+    state.mouseY = e.clientY / Math.max(1, H);
+    state.mouseSeen = true;
+  }
+  if (state.dragId === e.pointerId) {
+    state.dragDX = e.clientX - state.dragSX;
+    state.dragDY = e.clientY - state.dragSY;
+  }
 });
-canvas.addEventListener('pointerdown', () => { if (state.mode !== 'flying') startFlight(); });
+canvas.addEventListener('pointerdown', (e) => {
+  if (state.mode !== 'flying') { startFlight(); return; }
+  state.dragId = e.pointerId; state.dragSX = e.clientX; state.dragSY = e.clientY;
+  state.dragDX = 0; state.dragDY = 0;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+});
+const endDrag = (e) => { if (state.dragId === e.pointerId) { state.dragId = null; state.dragDX = 0; state.dragDY = 0; } };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+function holdButton(id, prop) {
+  const btn = document.getElementById(id);
+  const on = (e) => { e.preventDefault(); e.stopPropagation(); state[prop] = true; btn.classList.add('active');
+    try { btn.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } };
+  const off = (e) => { e.preventDefault(); state[prop] = false; btn.classList.remove('active'); };
+  btn.addEventListener('pointerdown', on);
+  btn.addEventListener('pointerup', off);
+  btn.addEventListener('pointercancel', off);
+  btn.addEventListener('lostpointercapture', off);
+}
+holdButton('btnBoost', 'touchBoost');
+holdButton('btnBrake', 'touchBrake');
+document.getElementById('btnPause').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (state.mode === 'flying' || state.mode === 'paused') state.mode = state.mode === 'flying' ? 'paused' : 'flying';
+});
+document.getElementById('btnSound').addEventListener('click', (e) => { e.stopPropagation(); toggleSound(); });
 
 function startFlight() {
   if (state.mode === 'finished' || state.lives <= 0) reset(true);
   if (state.mode === 'title') reset(true);
   state.mode = 'flying';
-  say('Airborne! Steer with mouse or WASD, Shift boosts, Space brakes.');
+  say('Airborne! Drag, mouse or WASD to steer — grab stars, dodge pillars!');
   startAudio();
 }
 
@@ -111,11 +193,59 @@ function startAudio() {
     audio = { ac, osc, gain, muted: false };
   } catch (err) { audio = null; }
 }
+function tone(freq, dur, type, vol, slideTo, delay) {
+  if (!audio || audio.muted) return;
+  const t0 = audio.ac.currentTime + (delay || 0);
+  const osc = audio.ac.createOscillator(), g = audio.ac.createGain();
+  osc.type = type || 'sine'; osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+  g.gain.setValueAtTime(vol || 0.08, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(g).connect(audio.ac.destination); osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+function noiseBurst(dur, vol, freq) {
+  if (!audio || audio.muted) return;
+  const n = Math.floor(audio.ac.sampleRate * dur);
+  const buf = audio.ac.createBuffer(1, n, audio.ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const src = audio.ac.createBufferSource(); src.buffer = buf;
+  const f = audio.ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 900;
+  const g = audio.ac.createGain(); g.gain.value = vol || 0.12;
+  src.connect(f).connect(g).connect(audio.ac.destination); src.start();
+}
+const sfxRing = (combo) => { tone(660 + combo * 60, 0.22, 'sine', 0.1); tone(990 + combo * 60, 0.3, 'sine', 0.08, null, 0.07); };
+const sfxStar = () => { tone(1320, 0.14, 'triangle', 0.07); tone(1760, 0.18, 'triangle', 0.05, null, 0.05); };
+const sfxNear = () => { noiseBurst(0.22, 0.07, 2400); tone(520, 0.18, 'sine', 0.04, 940); };
+const sfxPop = () => { noiseBurst(0.16, 0.16, 1600); tone(300, 0.16, 'square', 0.05, 90); };
+const sfxCrash = () => { noiseBurst(0.45, 0.22, 500); tone(140, 0.45, 'sawtooth', 0.1, 45); };
 function toggleSound() {
   if (!audio) { startAudio(); return; }
   audio.muted = !audio.muted;
   audio.gain.gain.value = audio.muted ? 0 : 0.015;
   say(audio.muted ? 'Sound off.' : 'Sound on.');
+}
+
+/* ---------- particles & score popups (screen space) ---------- */
+let burstSeed = 1;
+function burst(x, y, n, colors, speed, size) {
+  for (let i = 0; i < n && particles.length < 260; i++) {
+    const r1 = hash(burstSeed++), r2 = hash(burstSeed++), r3 = hash(burstSeed++);
+    const a = r1 * Math.PI * 2, v = (0.3 + r2 * 0.7) * (speed || 220);
+    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40,
+      life: 0, max: 0.55 + r3 * 0.5, color: colors[i % colors.length],
+      size: (size || 3) * (0.6 + r2 * 0.9) });
+  }
+}
+function floater(x, y, text, color) {
+  floaters.push({ x, y, text, color: color || '#ffe29a', life: 0, max: 1.15 });
+  if (floaters.length > 8) floaters.shift();
+}
+function nearMissBonus(x, y, label) {
+  state.nearMiss++; state.score += 40; state.comboPulse = 1;
+  floater(x, y, `NEAR MISS +40`, '#8be9ff');
+  say(`${label} near miss! +40`);
+  sfxNear();
 }
 
 /* ---------- flight model ---------- */
@@ -124,6 +254,17 @@ function step(dt) {
   if (state.messageT > 0) state.messageT -= dt;
   if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 2.4);
   if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 2);
+  if (state.comboPulse > 0) state.comboPulse = Math.max(0, state.comboPulse - dt * 2.2);
+  state.prop += dt * (14 + state.speed * 0.22);
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i]; pt.life += dt;
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 260 * dt; pt.vx *= 0.985;
+    if (pt.life >= pt.max) particles.splice(i, 1);
+  }
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i]; f.life += dt; f.y -= 46 * dt;
+    if (f.life >= f.max) floaters.splice(i, 1);
+  }
   if (state.mode !== 'flying') return;
   state.time += dt;
 
@@ -133,12 +274,15 @@ function step(dt) {
   const down = keys.has('s') || keys.has('arrowdown');
   let steerX = (right ? 1 : 0) - (left ? 1 : 0);
   let steerY = (up ? 1 : 0) - (down ? 1 : 0);
-  if (state.mouseSeen && steerX === 0 && steerY === 0) {
+  if (steerX === 0 && steerY === 0 && state.dragId !== null) {
+    steerX = clamp(state.dragDX / 85, -1, 1);
+    steerY = clamp(-state.dragDY / 85, -1, 1);
+  } else if (state.mouseSeen && steerX === 0 && steerY === 0) {
     steerX = clamp((state.mouseX - 0.5) * 2.4, -1, 1);
     steerY = clamp((0.52 - state.mouseY) * 2.2, -1, 1);
   }
-  const boost = keys.has('shift');
-  const brake = keys.has(' ');
+  const boost = keys.has('shift') || state.touchBoost;
+  const brake = keys.has(' ') || state.touchBrake;
   const targetSpeed = brake ? 78 : boost ? 178 : 126;
   state.speed = lerp(state.speed, targetSpeed, 1 - Math.exp(-dt * 1.6));
   state.vx = lerp(state.vx, steerX * 0.85, 1 - Math.exp(-dt * 4));
@@ -165,7 +309,11 @@ function step(dt) {
         ring.taken = true; state.rings++; state.combo++;
         state.bestCombo = Math.max(state.bestCombo, state.combo);
         const gained = 100 + (state.combo - 1) * 25 + Math.round(state.speed / 6);
-        state.score += gained; state.flash = 1;
+        state.score += gained; state.flash = 1; state.comboPulse = 1;
+        const rp = project(Math.sin(ring.z / 2600) * 0.55 + ring.x, ring.y, 190);
+        burst(rp.x, rp.y, 34, ['#ffd166', '#fff3c4', '#ff9e5e', '#8be9ff'], 300, 3.4);
+        floater(rp.x, rp.y - 30, `+${gained}`, '#ffe29a');
+        sfxRing(state.combo);
         say(`Ring ${state.rings}/${RING_TOTAL}  +${gained}${state.combo > 1 ? `  combo x${state.combo}` : ''}`);
       } else {
         ring.missed = true; state.combo = 0;
@@ -173,26 +321,77 @@ function step(dt) {
       }
     }
   }
+  // Stars: generous pickup radius, small score, sparkle.
+  for (const star of stars) {
+    if (star.taken || star.passed || state.dist < star.z) continue;
+    star.passed = true;
+    const dx = state.x - (Math.sin(star.z / 2600) * 0.55 + star.x), dy = state.y - star.y;
+    if (Math.hypot(dx, dy) < 0.24) {
+      star.taken = true; state.stars++; state.score += 50;
+      const sp = project(Math.sin(star.z / 2600) * 0.55 + star.x, star.y, 170);
+      burst(sp.x, sp.y, 16, ['#fff3c4', '#ffd166', '#ffffff'], 190, 2.6);
+      floater(sp.x, sp.y - 18, '★ +50', '#fff3c4');
+      sfxStar();
+    }
+  }
+  // Rock pillars: clipping one costs a life; shaving past one pays a bonus.
+  for (const pil of pillars) {
+    if (pil.passed || state.dist < pil.z) continue;
+    pil.passed = true;
+    const wx = Math.sin(pil.z / 2600) * 0.55 + pil.x;
+    const dx = Math.abs(state.x - wx);
+    if (dx < pil.r && state.y < pil.h) {
+      const pp = project(wx, pil.h * 0.7, 170);
+      burst(pp.x, pp.y, 36, ['#c97b4a', '#8a4a34', '#ffd166'], 280, 3.6);
+      return crash('pillar');
+    }
+    if (dx < pil.r + 0.2 && state.y < pil.h + 0.16) {
+      const pp = project(wx, Math.min(state.y, pil.h), 190);
+      nearMissBonus(pp.x, pp.y - 24, 'Pillar');
+    }
+  }
+  // Balloons drift gently; popping one breaks the combo and slows you,
+  // slipping close past one pays the near-miss bonus.
+  for (const bal of balloons) {
+    if (bal.passed || state.dist < bal.z) continue;
+    bal.passed = true;
+    const bx = Math.sin(bal.z / 2600) * 0.55 + bal.x + Math.sin(state.t * 0.7 + bal.phase) * 0.05;
+    const by = bal.y + Math.sin(state.t * 0.9 + bal.phase) * 0.03;
+    const d = Math.hypot(state.x - bx, state.y - by);
+    const bp = project(bx, by, 190);
+    if (d < bal.r * 0.82) {
+      bal.hit = true; state.combo = 0; state.shake = Math.max(state.shake, 0.55);
+      state.speed = Math.max(82, state.speed - 34);
+      burst(bp.x, bp.y, 30, ['#ff5e7a', '#ffd166', '#8be9ff', '#ffffff'], 260, 3.4);
+      floater(bp.x, bp.y - 26, 'POP!', '#ff9db0');
+      say('Balloon popped — combo lost!');
+      sfxPop();
+    } else if (d < bal.r + 0.2) {
+      nearMissBonus(bp.x, bp.y - 26, 'Balloon');
+    }
+  }
   if (state.dist >= COURSE_END) finish();
 }
 function canyonHalfWidth(z) {
   return 1.08 - 0.16 * Math.sin(z / 2100) - Math.min(0.18, z / 90000);
 }
-function crash() {
+function crash(cause) {
   state.lives--; state.combo = 0; state.shake = 1;
+  burst(W / 2, H * 0.72, 30, ['#ff9e5e', '#c94f2e', '#8a4a34'], 260, 3.6);
+  sfxCrash();
   if (state.lives <= 0) {
     state.mode = 'finished';
     say(`Down in the canyon. Final score ${state.score}. Press Enter to fly again.`);
   } else {
     state.x = 0; state.y = 0.52; state.vx = 0; state.vy = 0; state.speed = 104;
-    say(`Scraped the canyon! ${state.lives} ${state.lives === 1 ? 'life' : 'lives'} left.`);
+    say(`${cause === 'pillar' ? 'Clipped a rock pillar!' : 'Scraped the canyon!'} ${state.lives} ${state.lives === 1 ? 'life' : 'lives'} left.`);
   }
 }
 function finish() {
   state.mode = 'finished';
-  const bonus = state.rings === RING_TOTAL ? 500 : 0;
+  const bonus = (state.rings === RING_TOTAL ? 500 : 0) + state.lives * 50;
   state.score += bonus;
-  say(`Course complete! ${state.rings}/${RING_TOTAL} rings, score ${state.score}. Press Enter to fly again.`);
+  say(`Course complete! ${state.rings}/${RING_TOTAL} rings, ★${state.stars}, score ${state.score}. Press Enter to fly again.`);
 }
 function altitudeFt() { return Math.round(420 + state.y * 2600); }
 function headingDeg() {
@@ -246,6 +445,27 @@ function drawSky() {
     ctx.ellipse(cx + cw * 0.24, cy + 5, cw / 3, cw * 0.07, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+  // Sunset-lit cloud undersides.
+  ctx.fillStyle = 'rgba(255,150,90,0.35)';
+  for (let i = 0; i < 7; i++) {
+    const cx = ((hash(i * 31) * 1.3 - state.dist / 90000 + i * 0.19) % 1.3) * W;
+    const cy = H * (0.1 + hash(i * 37) * 0.26), cw = W * (0.16 + hash(i * 41) * 0.14);
+    ctx.beginPath(); ctx.ellipse(cx, cy + cw * 0.07, cw / 2.2, cw * 0.035, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // Bird flocks crossing the dusk, wings flapping.
+  ctx.strokeStyle = 'rgba(30,16,40,0.85)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  for (let f = 0; f < 3; f++) {
+    const fx = (((hash(f * 53) + state.t * 0.012 * (f + 1)) % 1.25) - 0.1) * W;
+    const fy = H * (0.16 + f * 0.09) + Math.sin(state.t * 0.8 + f * 2) * 8;
+    for (let b = 0; b < 5; b++) {
+      const bx = fx + (b - 2) * 26, by = fy + Math.abs(b - 2) * 9;
+      const flap = Math.sin(state.t * 9 + b * 1.3 + f) * 5;
+      ctx.beginPath();
+      ctx.moveTo(bx - 9, by + flap); ctx.quadraticCurveTo(bx - 3, by - 3, bx, by);
+      ctx.quadraticCurveTo(bx + 3, by - 3, bx + 9, by + flap);
+      ctx.stroke();
+    }
+  }
   // Far mesa silhouettes.
   ctx.fillStyle = '#4a2440';
   ctx.beginPath(); ctx.moveTo(0, H * 0.47);
@@ -281,9 +501,19 @@ function drawTerrain() {
     // River down the middle, catching the sunset.
     const r0 = project(bend0, floorY, Math.max(40, z0));
     const r1 = project(bend1, floorY, Math.max(40, z1));
-    ctx.strokeStyle = 'rgba(255,166,88,0.75)';
-    ctx.lineWidth = clamp(r0.scale * 0.09, 1, 26);
+    ctx.strokeStyle = 'rgba(70,90,140,0.55)';
+    ctx.lineWidth = clamp(r0.scale * 0.16, 1, 44);
     ctx.beginPath(); ctx.moveTo(r0.x, r0.y); ctx.lineTo(r1.x, r1.y); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,166,88,0.8)';
+    ctx.lineWidth = clamp(r0.scale * 0.085, 1, 26);
+    ctx.beginPath(); ctx.moveTo(r0.x, r0.y); ctx.lineTo(r1.x, r1.y); ctx.stroke();
+    // Sun glints shimmering on the water.
+    if (hash(seg * 71) > 0.35) {
+      const gx = lerp(r0.x, r1.x, hash(seg * 73)), gy = lerp(r0.y, r1.y, hash(seg * 79));
+      const gw = clamp(r0.scale * 0.1, 2, 30) * (0.7 + 0.5 * Math.sin(state.t * 3 + seg));
+      ctx.strokeStyle = 'rgba(255,230,170,0.85)'; ctx.lineWidth = clamp(r0.scale * 0.02, 1, 4);
+      ctx.beginPath(); ctx.moveTo(gx - gw / 2, gy); ctx.lineTo(gx + gw / 2, gy); ctx.stroke();
+    }
     // Stratified walls.
     for (const side of [-1, 1]) {
       const layers = ['#5e2c3c', '#7a3a3a', '#9a5538', '#b06a3e'];
@@ -294,12 +524,25 @@ function drawTerrain() {
         const p2 = project(bend0 + side * (w0 + (layer + 1) * 0.16 + jitter), yTop, Math.max(40, z0));
         const p3 = project(bend1 + side * (w1 + (layer + 1) * 0.16 + jitter), yTop, Math.max(40, z1));
         const p4 = project(bend1 + side * (w1 + layer * 0.16 + jitter), yBot, Math.max(40, z1));
+        const shade = hash(seg * 13 + layer * 7 + (side > 0 ? 3 : 0));
         ctx.fillStyle = layers[layer];
         ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
         ctx.lineTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y); ctx.closePath(); ctx.fill();
+        if (shade > 0.45) { // sunlit patch / shadowed strata variation
+          ctx.fillStyle = shade > 0.75 ? 'rgba(255,180,110,0.16)' : 'rgba(30,10,30,0.18)';
+          ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y);
+          ctx.lineTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y); ctx.closePath(); ctx.fill();
+        }
+        if (shade > 0.6 && p1.y - p2.y > 14) { // crack line down the face
+          ctx.strokeStyle = 'rgba(40,16,28,0.4)'; ctx.lineWidth = 1.4;
+          const mx2 = lerp(p1.x, p4.x, shade);
+          ctx.beginPath(); ctx.moveTo(mx2, lerp(p2.y, p3.y, shade));
+          ctx.lineTo(mx2 + (shade - 0.7) * 30, lerp(p1.y, p4.y, shade)); ctx.stroke();
+        }
       }
     }
   }
+  drawFloorProps(baseSeg, segLen);
   // Departure runway behind the start line, visible early in the run.
   if (state.dist < 1500) {
     const zA = Math.max(40, 260 - state.dist), zB = Math.max(60, 1250 - state.dist);
@@ -314,6 +557,180 @@ function drawTerrain() {
     ctx.setLineDash([]);
   }
   void horizon;
+}
+
+/* Rocks, cacti and shrubs scattered deterministically along the canyon floor. */
+function drawFloorProps(baseSeg, segLen) {
+  for (let i = 22; i >= 0; i--) {
+    const seg = baseSeg + i;
+    const z = seg * segLen + hash(seg * 83) * segLen;
+    const dz = z - state.dist;
+    if (dz < 60 || dz > 5600) continue;
+    const bend = Math.sin(z / 2600) * 0.55;
+    const side = hash(seg * 89) > 0.5 ? 1 : -1;
+    const off = 0.34 + hash(seg * 97) * 0.62;
+    const p = project(bend + side * off, 0.02, dz);
+    const u = clamp(p.scale * 0.16, 1.5, 90); // prop unit size
+    const kind = hash(seg * 101);
+    if (kind < 0.42) { // boulder
+      ctx.fillStyle = 'rgba(30,12,24,0.35)';
+      ctx.beginPath(); ctx.ellipse(p.x + u * 0.3, p.y, u * 0.85, u * 0.2, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#9a5a3c';
+      ctx.beginPath();
+      ctx.moveTo(p.x - u * 0.8, p.y); ctx.lineTo(p.x - u * 0.45, p.y - u * 0.75);
+      ctx.lineTo(p.x + u * 0.15, p.y - u * 1.05); ctx.lineTo(p.x + u * 0.75, p.y - u * 0.5);
+      ctx.lineTo(p.x + u * 0.85, p.y); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,190,120,0.5)';
+      ctx.beginPath();
+      ctx.moveTo(p.x - u * 0.45, p.y - u * 0.75); ctx.lineTo(p.x + u * 0.15, p.y - u * 1.05);
+      ctx.lineTo(p.x + u * 0.3, p.y - u * 0.45); ctx.lineTo(p.x - u * 0.2, p.y - u * 0.4);
+      ctx.closePath(); ctx.fill();
+    } else if (kind < 0.78) { // saguaro cactus
+      ctx.strokeStyle = '#2e6b46'; ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(1.6, u * 0.3);
+      ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x, p.y - u * 1.7); ctx.stroke();
+      ctx.lineWidth = Math.max(1.2, u * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - u * 0.95); ctx.lineTo(p.x - u * 0.55, p.y - u * 0.95);
+      ctx.lineTo(p.x - u * 0.55, p.y - u * 1.35);
+      ctx.moveTo(p.x, p.y - u * 1.15); ctx.lineTo(p.x + u * 0.55, p.y - u * 1.15);
+      ctx.lineTo(p.x + u * 0.55, p.y - u * 1.55);
+      ctx.stroke();
+      ctx.fillStyle = '#ff8fab';
+      ctx.beginPath(); ctx.arc(p.x, p.y - u * 1.78, Math.max(1.2, u * 0.13), 0, Math.PI * 2); ctx.fill();
+    } else { // dry shrub
+      ctx.strokeStyle = 'rgba(90,60,40,0.9)'; ctx.lineWidth = Math.max(1, u * 0.07); ctx.lineCap = 'round';
+      for (let b = 0; b < 5; b++) {
+        const a = -Math.PI / 2 + (b - 2) * 0.45;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x + Math.cos(a) * u * 0.7, p.y + Math.sin(a) * u * 0.7); ctx.stroke();
+      }
+    }
+  }
+}
+
+function drawPillars() {
+  const sorted = [...pillars].sort((a, b) => b.z - a.z);
+  for (const pil of sorted) {
+    const dz = pil.z - state.dist;
+    if (dz < 40 || dz > 5200) continue;
+    const wx = Math.sin(pil.z / 2600) * 0.55 + pil.x;
+    const base = project(wx, 0.02, dz), top = project(wx, pil.h, dz);
+    const bw = Math.max(3, pil.r * base.scale * 1.9), tw = bw * 0.55;
+    ctx.fillStyle = 'rgba(30,12,24,0.35)';
+    ctx.beginPath(); ctx.ellipse(base.x + bw * 0.4, base.y, bw * 1.1, bw * 0.18, 0, 0, Math.PI * 2); ctx.fill();
+    const bands = ['#6e3340', '#8a4638', '#a55c3a', '#b96f42'];
+    for (let i = 0; i < bands.length; i++) {
+      const t0 = i / bands.length, t1 = (i + 1) / bands.length;
+      const y0 = lerp(base.y, top.y, t0), y1 = lerp(base.y, top.y, t1);
+      const w0 = lerp(bw, tw, t0), w1 = lerp(bw, tw, t1);
+      ctx.fillStyle = bands[i];
+      ctx.beginPath();
+      ctx.moveTo(base.x - w0, y0); ctx.lineTo(base.x - w1, y1);
+      ctx.lineTo(base.x + w1, y1); ctx.lineTo(base.x + w0, y0);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,190,120,0.55)'; // sunlit face
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y); ctx.lineTo(top.x, top.y);
+    ctx.lineTo(top.x + tw, top.y); ctx.lineTo(base.x + bw, base.y);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#c97b4a'; // cap rock
+    ctx.beginPath(); ctx.ellipse(top.x, top.y, tw * 1.25, Math.max(2, tw * 0.32), 0, 0, Math.PI * 2); ctx.fill();
+    if (dz < 1500) { // warning chevrons when close
+      ctx.fillStyle = 'rgba(255,209,102,0.9)';
+      const cy = lerp(base.y, top.y, 0.62), cw2 = lerp(bw, tw, 0.62) * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(base.x - cw2, cy); ctx.lineTo(base.x, cy - cw2 * 0.7); ctx.lineTo(base.x + cw2, cy);
+      ctx.lineTo(base.x + cw2, cy + cw2 * 0.45); ctx.lineTo(base.x, cy - cw2 * 0.25);
+      ctx.lineTo(base.x - cw2, cy + cw2 * 0.45); ctx.closePath(); ctx.fill();
+    }
+  }
+}
+
+function drawBalloons() {
+  const sorted = [...balloons].sort((a, b) => b.z - a.z);
+  const palettes = [['#ff5e7a', '#ffd166'], ['#3ec6c6', '#fff3c4'], ['#b388ff', '#ff9e5e']];
+  for (const bal of sorted) {
+    const dz = bal.z - state.dist;
+    if (dz < 40 || dz > 5200 || bal.hit) continue;
+    const bx = Math.sin(bal.z / 2600) * 0.55 + bal.x + Math.sin(state.t * 0.7 + bal.phase) * 0.05;
+    const by = bal.y + Math.sin(state.t * 0.9 + bal.phase) * 0.03;
+    const p = project(bx, by, dz);
+    const r = Math.max(4, bal.r * p.scale * 1.9);
+    const [c1, c2] = palettes[Math.floor(bal.phase) % palettes.length];
+    ctx.save();
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, r * 0.82, r, 0, 0, Math.PI * 2); ctx.clip();
+    for (let i = 0; i < 6; i++) {
+      ctx.fillStyle = i % 2 ? c1 : c2;
+      ctx.fillRect(p.x - r + (i * 2 * r) / 6, p.y - r, (2 * r) / 6 + 1, 2 * r);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.ellipse(p.x - r * 0.32, p.y - r * 0.38, r * 0.2, r * 0.34, -0.4, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(60,30,40,0.8)'; ctx.lineWidth = Math.max(1, r * 0.03);
+    ctx.beginPath();
+    ctx.moveTo(p.x - r * 0.4, p.y + r * 0.85); ctx.lineTo(p.x - r * 0.22, p.y + r * 1.3);
+    ctx.moveTo(p.x + r * 0.4, p.y + r * 0.85); ctx.lineTo(p.x + r * 0.22, p.y + r * 1.3);
+    ctx.stroke();
+    ctx.fillStyle = '#8a5a34';
+    ctx.fillRect(p.x - r * 0.26, p.y + r * 1.28, r * 0.52, r * 0.36);
+  }
+}
+
+function drawStars() {
+  const sorted = [...stars].sort((a, b) => b.z - a.z);
+  for (const star of sorted) {
+    const dz = star.z - state.dist;
+    if (dz < 40 || dz > 4200 || star.taken) continue;
+    const p = project(Math.sin(star.z / 2600) * 0.55 + star.x, star.y, dz);
+    const r = clamp(p.scale * 0.075, 3, 30) * (1 + Math.sin(state.t * 6 + star.phase) * 0.15);
+    ctx.save();
+    ctx.translate(p.x, p.y); ctx.rotate(state.t * 1.6 + star.phase);
+    ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 14;
+    ctx.fillStyle = '#ffe9a8';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const rr = i % 2 ? r * 0.45 : r;
+      i === 0 ? ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr) : ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawParticles() {
+  for (const pt of particles) {
+    ctx.globalAlpha = clamp(1 - pt.life / pt.max, 0, 1);
+    ctx.fillStyle = pt.color;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center'; ctx.font = '800 20px system-ui, sans-serif';
+  for (const f of floaters) {
+    ctx.globalAlpha = clamp(1 - f.life / f.max, 0, 1);
+    ctx.shadowColor = 'rgba(0,0,0,0.65)'; ctx.shadowBlur = 6;
+    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+}
+
+function drawSpeedLines() {
+  const boostAmt = clamp((state.speed - 148) / 34, 0, 1);
+  if (boostAmt <= 0 || state.mode !== 'flying') return;
+  ctx.strokeStyle = `rgba(255,240,220,${0.34 * boostAmt})`;
+  ctx.lineWidth = 2; ctx.lineCap = 'round';
+  const cx = W / 2, cy = H * 0.52;
+  for (let i = 0; i < 26; i++) {
+    const a = hash(i * 7 + Math.floor(state.t * 14)) * Math.PI * 2;
+    const r0 = Math.min(W, H) * (0.3 + hash(i * 11 + Math.floor(state.t * 14)) * 0.34);
+    const len = 26 + boostAmt * 64 * hash(i * 13);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0 * 0.72);
+    ctx.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len) * 0.72);
+    ctx.stroke();
+  }
 }
 
 function drawRings() {
@@ -404,9 +821,24 @@ function drawPlane() {
   ctx.quadraticCurveTo(0, 68, -74, 58); ctx.closePath(); ctx.fill();
   ctx.fillStyle = '#d9542b';
   ctx.beginPath(); ctx.moveTo(0, 18); ctx.lineTo(9, 58); ctx.lineTo(-9, 58); ctx.closePath(); ctx.fill();
-  // Propeller blur disc at the nose.
+  // Ailerons deflect against the bank.
+  ctx.fillStyle = '#d9c6ae';
+  const ail = clamp(-state.bank, -0.6, 0.6) * 16;
+  ctx.beginPath();
+  ctx.moveTo(-168, 27); ctx.lineTo(-96, 30); ctx.lineTo(-96, 30 + ail); ctx.lineTo(-168, 27 + ail);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(96, 30); ctx.lineTo(168, 27); ctx.lineTo(168, 27 - ail); ctx.lineTo(96, 30 - ail);
+  ctx.closePath(); ctx.fill();
+  // Propeller: blur disc plus two spinning blades and a hub.
   ctx.strokeStyle = 'rgba(255,240,220,0.4)'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.ellipse(0, -74, 58, 9, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.save(); ctx.translate(0, -74); ctx.scale(1, 0.22); ctx.rotate(state.prop);
+  ctx.fillStyle = 'rgba(70,44,40,0.75)';
+  ctx.beginPath(); ctx.ellipse(0, 0, 56, 7, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#c94f2e';
+  ctx.beginPath(); ctx.arc(0, -74, 6, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 }
 
@@ -451,10 +883,19 @@ function drawHUD() {
   ctx.fillText(String(state.score), W - pad - 16, pad + 50);
   ctx.fillStyle = 'rgba(255,230,200,0.85)'; ctx.font = '13px system-ui, sans-serif';
   const mins = Math.floor(state.time / 60), secs = Math.floor(state.time % 60);
-  ctx.fillText(`Rings ${state.rings}/${RING_TOTAL} · ${mins}:${String(secs).padStart(2, '0')} · Lives ${'✈'.repeat(Math.max(0, state.lives))}`, W - pad - 16, pad + 68);
+  ctx.fillText(`Rings ${state.rings}/${RING_TOTAL} · ★ ${state.stars} · ${mins}:${String(secs).padStart(2, '0')} · Lives ${'✈'.repeat(Math.max(0, state.lives))}`, W - pad - 16, pad + 68);
+  // Course progress bar under the score panel.
+  ctx.fillStyle = 'rgba(16,14,34,0.55)';
+  ctx.beginPath(); ctx.roundRect(W - pad - 238, pad + 96, 238, 8, 4); ctx.fill();
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath(); ctx.roundRect(W - pad - 238, pad + 96, 238 * clamp(state.dist / COURSE_END, 0, 1), 8, 4); ctx.fill();
   if (state.combo > 1) {
-    ctx.fillStyle = '#ffd166'; ctx.font = '700 16px system-ui, sans-serif';
-    ctx.fillText(`COMBO x${state.combo}`, W - pad - 16, pad + 112);
+    const pulse = 1 + state.comboPulse * 0.45;
+    ctx.fillStyle = '#ffd166'; ctx.font = `800 ${Math.round(16 * pulse)}px system-ui, sans-serif`;
+    ctx.fillText(`COMBO x${state.combo} 🔥`, W - pad - 16, pad + 128);
+  } else if (state.nearMiss > 0) {
+    ctx.fillStyle = '#8be9ff'; ctx.font = '700 14px system-ui, sans-serif';
+    ctx.fillText(`Near misses ${state.nearMiss}`, W - pad - 16, pad + 128);
   }
 
   // Artificial horizon, bottom left.
@@ -489,6 +930,17 @@ function drawHUD() {
     const py = my + 84 - (ring.z / COURSE_END) * 76;
     ctx.fillStyle = ring.taken ? '#3dff8e' : ring.missed ? 'rgba(200,180,180,0.5)' : '#ffd166';
     ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  for (const pil of pillars) {
+    const px = mx + 75 + (Math.sin(pil.z / 2600) * 0.55 + pil.x) * 34;
+    const py = my + 84 - (pil.z / COURSE_END) * 76;
+    ctx.fillStyle = '#c97b4a'; ctx.fillRect(px - 2, py - 2, 4, 4);
+  }
+  for (const bal of balloons) {
+    if (bal.hit) continue;
+    const px = mx + 75 + (Math.sin(bal.z / 2600) * 0.55 + bal.x) * 34;
+    const py = my + 84 - (bal.z / COURSE_END) * 76;
+    ctx.fillStyle = '#ff8fab'; ctx.beginPath(); ctx.arc(px, py, 2.4, 0, Math.PI * 2); ctx.fill();
   }
   const planeY = my + 84 - clamp(state.dist / COURSE_END, 0, 1) * 76;
   ctx.fillStyle = '#ffffff';
@@ -531,21 +983,27 @@ function render() {
   }
   drawSky();
   drawTerrain();
+  drawPillars();
+  drawBalloons();
+  drawStars();
   drawRings();
   drawPlane();
+  drawParticles();
+  drawSpeedLines();
   ctx.restore();
   drawHUD();
   if (state.mode === 'title') {
     overlay('DUSK CANYON FLIGHT', [
-      'Thread 12 glowing rings through the sunset canyon.',
-      'Mouse or WASD / arrows to steer · Shift boost · Space brake',
+      'Thread 12 glowing rings, grab ★ stars, dodge rock pillars & balloons.',
+      'Shave past obstacles for NEAR MISS +40 · chain rings for combo fire',
+      'Drag / mouse / WASD to steer · hold BOOST & BRAKE (or Shift / Space)',
       'P pause · R restart · M sound',
-    ], 'Press Enter or click to take off');
+    ], 'Press Enter, click or tap to take off');
   } else if (state.mode === 'paused') {
     overlay('PAUSED', [`Score ${state.score} · Rings ${state.rings}/${RING_TOTAL}`], 'Press P to keep flying');
   } else if (state.mode === 'finished') {
     overlay(state.rings === RING_TOTAL ? 'PERFECT COURSE!' : 'FLIGHT COMPLETE', [
-      `Rings ${state.rings}/${RING_TOTAL} · Best combo x${state.bestCombo}`,
+      `Rings ${state.rings}/${RING_TOTAL} · ★ ${state.stars} · Near misses ${state.nearMiss} · Best combo x${state.bestCombo}`,
       `Final score ${state.score}`,
     ], 'Press Enter to fly again');
   }
@@ -557,22 +1015,31 @@ if (shot) {
   reset(true);
   if (shot === 'start') { state.mode = 'title'; state.dist = 120; }
   if (shot === 'play') {
-    state.mode = 'flying'; state.dist = 2100; state.x = -0.18; state.y = 0.58;
-    state.speed = 142; state.score = 375; state.rings = 2; state.combo = 2; state.time = 24;
+    state.mode = 'flying'; state.dist = 1880; state.x = 0.62; state.y = 0.6;
+    state.speed = 166; state.score = 525; state.rings = 2; state.combo = 2; state.time = 24;
+    state.stars = 4; state.nearMiss = 1; state.bank = -0.28; state.comboPulse = 0.8;
     rings[0].taken = true; rings[1].taken = true;
+    stars.forEach((st) => { if (st.z < state.dist) { st.taken = true; st.passed = true; } });
+    burst(W * 0.56, H * 0.42, 26, ['#ffd166', '#fff3c4', '#ff9e5e'], 260, 3.4);
+    floater(W * 0.56, H * 0.36, '★ +50', '#fff3c4');
     say('Ring 2/12  +150  combo x2');
   }
   if (shot === 'ring') {
     state.mode = 'flying';
     const ring = rings[3];
-    state.dist = ring.z - 620; state.x = Math.sin(ring.z / 2600) * 0.55 + ring.x * 0.7; state.y = ring.y;
-    state.speed = 158; state.score = 640; state.rings = 3; state.combo = 3; state.time = 41;
+    state.dist = ring.z - 780; state.x = Math.sin(ring.z / 2600) * 0.55 + ring.x * 0.7; state.y = ring.y;
+    state.speed = 172; state.score = 790; state.rings = 3; state.combo = 3; state.time = 41;
+    state.stars = 7; state.nearMiss = 2; state.bank = 0.22; state.comboPulse = 0.7;
+    stars.forEach((st) => { if (st.z < state.dist) { st.taken = true; st.passed = true; } });
+    burst(W * 0.44, H * 0.4, 22, ['#8be9ff', '#ffd166', '#fff3c4'], 240, 3.2);
+    floater(W * 0.44, H * 0.33, 'NEAR MISS +40', '#8be9ff');
     rings[0].taken = rings[1].taken = rings[2].taken = true;
     say('Line it up…');
   }
   if (shot === 'end') {
     state.mode = 'finished'; state.dist = COURSE_END - 900;
-    state.score = 2140; state.rings = 11; state.bestCombo = 6; state.time = 96; state.speed = 132;
+    state.score = 2640; state.rings = 11; state.bestCombo = 6; state.time = 96; state.speed = 132;
+    state.stars = 24; state.nearMiss = 4;
     rings.forEach((r, i) => { if (i < 11) r.taken = true; });
   }
   state.t = 3.2;

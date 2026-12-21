@@ -6,12 +6,19 @@
 
 Dusk Canyon Flight is an original offline browser flight game. From a chase
 view behind a small propeller plane, thread 12 glowing rings through a
-sunset canyon with stratified walls, a river ribbon and a departure runway.
-The lit instrument HUD shows altitude, airspeed and heading on a compass
-tape, plus an artificial horizon, course minimap, score, combo, timer and
-lives. Steer with the mouse or WASD / arrow keys, Shift boosts, Space
-brakes, P pauses, R restarts and M toggles the engine hum. Scraping the
-canyon costs a life; finishing the course banks your ring score.
+sunset canyon with stratified walls, a shimmering river and a departure
+runway. Between the rings, collect arcs of stars (+50), dodge rock pillars
+(clipping one costs a life) and drifting hot-air balloons (popping one
+breaks your combo), and shave past obstacles for NEAR MISS +40 bonuses.
+Ring passes burst with particles and chimes that rise with your combo;
+boosting streaks speed lines past the wingtips. The lit instrument HUD
+shows altitude, airspeed and heading on a compass tape, plus an artificial
+horizon, course minimap with obstacle markers, progress bar, score, stars,
+combo, timer and lives. Steer by dragging (touch, pen or mouse), with the
+mouse, or with WASD / arrow keys; hold the on-screen BOOST / BRAKE buttons
+(or Shift / Space) for speed control. P pauses, R restarts and M toggles
+sound — engine hum, ring chimes, star sparkles, near-miss whooshes and
+collision thuds, all synthesized offline with no external assets.
 
 ## Run it
 
