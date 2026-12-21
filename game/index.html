@@ -1185,26 +1185,32 @@ if (shot) {
   reset(true);
   if (shot === 'start') { state.mode = 'title'; state.dist = 120; }
   if (shot === 'play') {
-    state.mode = 'flying'; state.dist = 1880; state.x = 0.62; state.y = 0.6;
-    state.speed = 166; state.score = 525; state.rings = 2; state.combo = 2; state.time = 24;
-    state.stars = 4; state.nearMiss = 1; state.bank = -0.28; state.comboPulse = 0.8;
-    rings[0].taken = true; rings[1].taken = true;
+    state.mode = 'flying'; state.dist = rings[5].z - 1150; state.x = 0.62; state.y = 0.6;
+    state.speed = 178; state.score = 1480; state.rings = 5; state.combo = 5; state.time = 47;
+    state.stars = 13; state.nearMiss = 2; state.bank = -0.3; state.comboPulse = 0.9;
+    state.stage = 1; state.shield = true; state.golds = 1; state.perfects = 2;
+    state.achievements = ['gold', 'perfect']; state.toast = '🏆 Golden Touch — first golden gate'; state.toastT = 2.6;
+    rings.forEach((r, i) => { if (i < 5) r.taken = true; });
     stars.forEach((st) => { if (st.z < state.dist) { st.taken = true; st.passed = true; } });
-    burst(W * 0.56, H * 0.42, 26, ['#ffd166', '#fff3c4', '#ff9e5e'], 260, 3.4);
-    floater(W * 0.56, H * 0.36, '★ +50', '#fff3c4');
-    say('Ring 2/12  +150  combo x2');
+    balloons.forEach((b) => { if (b.z < state.dist + 500) { b.passed = true; b.z = state.dist - 3000; } });
+    burst(W * 0.56, H * 0.42, 34, ['#ffd166', '#fff3c4', '#ff9e5e', '#8be9ff'], 300, 3.6);
+    floater(W * 0.56, H * 0.34, 'PERFECT +250', '#fff3c4');
+    say('Stage 2 · Ember Canyon — crosswind gusts!');
   }
   if (shot === 'ring') {
     state.mode = 'flying';
-    const ring = rings[3];
-    state.dist = ring.z - 780; state.x = Math.sin(ring.z / 2600) * 0.55 + ring.x * 0.7; state.y = ring.y;
-    state.speed = 172; state.score = 790; state.rings = 3; state.combo = 3; state.time = 41;
-    state.stars = 7; state.nearMiss = 2; state.bank = 0.22; state.comboPulse = 0.7; state.stage = 0;
+    const ring = rings[7]; // golden bonus gate, stage 2 ember sky
+    state.dist = ring.z - 540; state.x = Math.sin(ring.z / 2600) * 0.55 + ring.x * 0.7; state.y = ring.y;
+    state.speed = 186; state.score = 1975; state.rings = 7; state.combo = 6; state.time = 63;
+    state.stars = 18; state.nearMiss = 3; state.bank = 0.24; state.comboPulse = 0.85; state.stage = 1;
+    state.shield = true; state.golds = 1; state.perfects = 3;
+    state.achievements = ['gold', 'perfect', 'combo']; state.toast = '🔥 On Fire — combo x6'; state.toastT = 2.6;
     stars.forEach((st) => { if (st.z < state.dist) { st.taken = true; st.passed = true; } });
-    burst(W * 0.44, H * 0.4, 22, ['#8be9ff', '#ffd166', '#fff3c4'], 240, 3.2);
-    floater(W * 0.44, H * 0.33, 'NEAR MISS +40', '#8be9ff');
-    rings[0].taken = rings[1].taken = rings[2].taken = true;
-    say('Line it up…');
+    balloons.forEach((b) => { if (b.z < state.dist + 500) { b.passed = true; b.z = state.dist - 3000; } });
+    burst(W * 0.44, H * 0.4, 28, ['#ffd700', '#fff3c4', '#8be9ff'], 280, 3.4);
+    floater(W * 0.44, H * 0.32, 'GOLDEN GATE AHEAD +200', '#ffd700');
+    rings.forEach((r, i) => { if (i < 7) r.taken = true; });
+    say('Golden gate — line it up…');
   }
   if (shot === 'end') {
     state.mode = 'finished'; state.dist = COURSE_END - 900;
