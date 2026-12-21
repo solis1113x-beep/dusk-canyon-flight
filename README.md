@@ -6,19 +6,25 @@
 
 Dusk Canyon Flight is an original offline browser flight game. From a chase
 view behind a small propeller plane, thread 12 glowing rings through a
-sunset canyon with stratified walls, a shimmering river and a departure
-runway. Between the rings, collect arcs of stars (+50), dodge rock pillars
-(clipping one costs a life) and drifting hot-air balloons (popping one
-breaks your combo), and shave past obstacles for NEAR MISS +40 bonuses.
-Ring passes burst with particles and chimes that rise with your combo;
-boosting streaks speed lines past the wingtips. The lit instrument HUD
-shows altitude, airspeed and heading on a compass tape, plus an artificial
-horizon, course minimap with obstacle markers, progress bar, score, stars,
-combo, timer and lives. Steer by dragging (touch, pen or mouse), with the
-mouse, or with WASD / arrow keys; hold the on-screen BOOST / BRAKE buttons
-(or Shift / Space) for speed control. P pauses, R restarts and M toggles
-sound — engine hum, ring chimes, star sparkles, near-miss whooshes and
-collision thuds, all synthesized offline with no external assets.
+sunset canyon across three acts — Stage 1 Golden Hour, Stage 2 Ember
+Canyon and Stage 3 Twilight Finale — as the sky deepens from gold to
+twilight purple and crosswind gusts start pushing you sideways (watch the
+WIND readout). Every fourth ring is a golden bonus gate (+200), threading
+a ring dead-centre pays PERFECT +150, and between rings you collect arcs
+of stars (+50), dodge rock pillars (clipping one costs a life) and
+drifting hot-air balloons (popping one breaks your combo), and shave past
+obstacles for NEAR MISS +40 bonuses. God rays and a lens-flare chain fan
+from the low sun, ring passes burst with particles and chimes that rise
+with your combo, and boosting leaves wingtip contrails and speed lines.
+The lit instrument HUD shows altitude, airspeed and heading on a compass
+tape, plus an artificial horizon, course minimap with obstacle markers,
+progress bar, score, stars, combo, timer and lives; the finish screen
+grades your flight from D to S — Canyon Ace. Steer by dragging (touch,
+pen or mouse), with the mouse, or with WASD / arrow keys; hold the
+on-screen BOOST / BRAKE buttons (or Shift / Space) for speed control.
+P pauses, R restarts and M toggles sound — engine hum, ring chimes, star
+sparkles, stage fanfares, near-miss whooshes and collision thuds, all
+synthesized offline with no external assets.
 
 ## Run it
 

@@ -53,6 +53,15 @@ const lerp = (a, b, t) => a + (b - a) * t;
 function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
 
 const RING_TOTAL = 12;
+/* Three-act sunset: the sky deepens and the canyon tightens as you fly.
+   Stage 1 Golden Hour, stage 2 Ember Canyon (crosswind gusts), stage 3
+   Twilight Finale (stronger gusts, every ring a sprint to the finish). */
+const STAGES = [
+  { name: 'STAGE 1 · GOLDEN HOUR', sky: ['#2b1b4d', '#7a2e5e', '#e2603f', '#f7a54b', '#5b2a35'], wind: 0 },
+  { name: 'STAGE 2 · EMBER CANYON', sky: ['#1d1238', '#5e2150', '#c94a34', '#f08a3c', '#46202e'], wind: 0.16 },
+  { name: 'STAGE 3 · TWILIGHT FINALE', sky: ['#120c2c', '#3d1a4d', '#8e3358', '#e2703a', '#331a2c'], wind: 0.26 },
+];
+const stageOf = () => Math.min(2, Math.floor((state.rings + (state.mode === 'finished' ? 0 : 0)) / 4));
 const state = {
   mode: 'title',           // title | flying | paused | crashed | finished
   t: 0, dist: 0, time: 0,
@@ -64,6 +73,7 @@ const state = {
   touchBoost: false, touchBrake: false,
   dragId: null, dragSX: 0, dragSY: 0, dragDX: 0, dragDY: 0,
   message: '', messageT: 0, flash: 0, shake: 0,
+  perfects: 0, golds: 0, stage: 0, stageT: 0, wind: 0, windT: 0, grade: '',
   mouseX: 0.5, mouseY: 0.5, mouseSeen: false,
 };
 const keys = new Set();
@@ -77,7 +87,7 @@ function makeRings() {
       x: (hash(i * 3 + 1) - 0.5) * 1.15,
       y: 0.3 + hash(i * 7 + 2) * 0.45,
       r: 0.34 - Math.min(0.1, i * 0.008),
-      taken: false, missed: false,
+      taken: false, missed: false, golden: i % 4 === 3, // every 4th ring is a golden bonus gate
     });
   }
 }
@@ -117,7 +127,7 @@ function reset(full) {
   state.dist = 0; state.time = 0; state.x = 0; state.y = 0.52;
   state.vx = 0; state.vy = 0; state.speed = 118;
   if (full) { state.score = 0; state.rings = 0; state.combo = 0; state.bestCombo = 0; state.lives = 3;
-    state.stars = 0; state.nearMiss = 0; particles.length = 0; floaters.length = 0; makeCourse(); }
+    state.stars = 0; state.nearMiss = 0; state.perfects = 0; state.golds = 0; state.stage = 0; state.stageT = 0; state.wind = 0; particles.length = 0; floaters.length = 0; makeCourse(); }
   state.message = ''; state.shake = 0;
 }
 function say(text) { state.message = text; state.messageT = 2.2; statusEl.textContent = text; }
@@ -292,6 +302,17 @@ function step(dt) {
   state.bank = lerp(state.bank, -steerX * 0.65, 1 - Math.exp(-dt * 5));
   state.pitch = lerp(state.pitch, steerY * 0.22, 1 - Math.exp(-dt * 5));
   state.dist += state.speed * dt * 2.6;
+  // Stage progression + crosswind gusts that push the plane sideways.
+  const stg = stageOf();
+  if (stg !== state.stage) { state.stage = stg; state.stageT = 2.6; say(STAGES[stg].name + (STAGES[stg].wind ? ' — crosswind gusts!' : '')); tone(523, 0.25, 'triangle', 0.09); tone(784, 0.35, 'triangle', 0.09, null, 0.12); }
+  if (state.stageT > 0) state.stageT -= dt;
+  state.windT += dt;
+  state.wind = STAGES[state.stage].wind * Math.sin(state.windT * 0.55) * (0.6 + 0.4 * Math.sin(state.windT * 1.7));
+  state.x += state.wind * dt;
+  if (boost && Math.random() < 0.75) { // wingtip contrails while boosting
+    particles.push({ x: W / 2 - Math.min(W, H) * 0.3, y: H * 0.76, vx: -30, vy: 130, life: 0, max: 0.7, size: 3, color: 'rgba(255,240,220,0.8)' });
+    particles.push({ x: W / 2 + Math.min(W, H) * 0.3, y: H * 0.76, vx: 30, vy: 130, life: 0, max: 0.7, size: 3, color: 'rgba(255,240,220,0.8)' });
+  }
   if (audio && !audio.muted) audio.osc.frequency.value = 62 + state.speed * 0.42;
 
   // Canyon walls narrow and breathe as the course runs on.
@@ -308,11 +329,17 @@ function step(dt) {
       if (Math.hypot(dx, dy) < ring.r) {
         ring.taken = true; state.rings++; state.combo++;
         state.bestCombo = Math.max(state.bestCombo, state.combo);
-        const gained = 100 + (state.combo - 1) * 25 + Math.round(state.speed / 6);
+        const centerDist = Math.hypot(dx, dy);
+        const perfect = centerDist < ring.r * 0.32;
+        let gained = 100 + (state.combo - 1) * 25 + Math.round(state.speed / 6);
+        if (ring.golden) { gained += 200; state.golds++; }
+        if (perfect) { gained += 150; state.perfects++; }
         state.score += gained; state.flash = 1; state.comboPulse = 1;
         const rp = project(Math.sin(ring.z / 2600) * 0.55 + ring.x, ring.y, 190);
-        burst(rp.x, rp.y, 34, ['#ffd166', '#fff3c4', '#ff9e5e', '#8be9ff'], 300, 3.4);
-        floater(rp.x, rp.y - 30, `+${gained}`, '#ffe29a');
+        burst(rp.x, rp.y, ring.golden || perfect ? 64 : 34, ['#ffd166', '#fff3c4', '#ff9e5e', '#8be9ff'], 340, 3.6);
+        floater(rp.x, rp.y - 30, `+${gained}`, ring.golden ? '#ffd700' : '#ffe29a');
+        if (perfect) floater(rp.x, rp.y - 62, 'PERFECT +150', '#8be9ff');
+        if (ring.golden) floater(rp.x, rp.y - 94, 'GOLDEN GATE +200', '#ffd700');
         sfxRing(state.combo);
         say(`Ring ${state.rings}/${RING_TOTAL}  +${gained}${state.combo > 1 ? `  combo x${state.combo}` : ''}`);
       } else {
@@ -391,6 +418,8 @@ function finish() {
   state.mode = 'finished';
   const bonus = (state.rings === RING_TOTAL ? 500 : 0) + state.lives * 50;
   state.score += bonus;
+  state.grade = state.score >= 4200 ? 'S — Canyon Ace' : state.score >= 3400 ? 'A — Sunset Pro'
+    : state.score >= 2600 ? 'B — Ring Runner' : state.score >= 1800 ? 'C — Canyon Cruiser' : 'D — Keep Practising';
   say(`Course complete! ${state.rings}/${RING_TOTAL} rings, ★${state.stars}, score ${state.score}. Press Enter to fly again.`);
 }
 function altitudeFt() { return Math.round(420 + state.y * 2600); }
@@ -412,10 +441,11 @@ function project(worldX, worldY, dz) {
 
 /* ---------- scenery ---------- */
 function drawSky() {
+  const pal = STAGES[state.stage].sky;
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#2b1b4d'); g.addColorStop(0.38, '#7a2e5e');
-  g.addColorStop(0.62, '#e2603f'); g.addColorStop(0.78, '#f7a54b');
-  g.addColorStop(1, '#5b2a35');
+  g.addColorStop(0, pal[0]); g.addColorStop(0.38, pal[1]);
+  g.addColorStop(0.62, pal[2]); g.addColorStop(0.78, pal[3]);
+  g.addColorStop(1, pal[4]);
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   // Low sun with a soft halo, drifting slightly against the turn.
   const sunX = W * (0.68 - state.x * 0.05), sunY = H * 0.4;
@@ -426,6 +456,23 @@ function drawSky() {
   ctx.fillStyle = halo; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#ffd98c';
   ctx.beginPath(); ctx.arc(sunX, sunY, H * 0.045, 0, Math.PI * 2); ctx.fill();
+  // God rays fanning from the sun + a soft lens-flare chain.
+  ctx.save(); ctx.translate(sunX, sunY); ctx.rotate(Math.sin(state.t * 0.05) * 0.04);
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2 + 0.3;
+    const ray = ctx.createLinearGradient(0, 0, Math.cos(a) * H * 0.55, Math.sin(a) * H * 0.55);
+    ray.addColorStop(0, 'rgba(255,190,110,0.16)'); ray.addColorStop(1, 'rgba(255,190,110,0)');
+    ctx.fillStyle = ray; ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a - 0.045) * H * 0.55, Math.sin(a - 0.045) * H * 0.55);
+    ctx.lineTo(Math.cos(a + 0.045) * H * 0.55, Math.sin(a + 0.045) * H * 0.55);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+  for (let i = 1; i <= 4; i++) {
+    const fx = sunX + (W / 2 - sunX) * i * 0.32, fy = sunY + (H * 0.62 - sunY) * i * 0.32;
+    ctx.strokeStyle = `rgba(255,${200 - i * 22},140,${0.2 - i * 0.035})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(fx, fy, 12 + i * 13, 0, Math.PI * 2); ctx.stroke();
+  }
   // Stars fading in overhead and slow dusk clouds.
   ctx.fillStyle = 'rgba(255,240,220,0.8)';
   for (let i = 0; i < 70; i++) {
@@ -744,10 +791,11 @@ function drawRings() {
     const isNext = !ring.missed && rings.find((r) => !r.taken && !r.missed) === ring;
     const pulse = 1 + Math.sin(state.t * 5) * 0.035;
     ctx.save();
-    ctx.shadowColor = ring.missed ? 'transparent' : '#ffd166';
+    ctx.shadowColor = ring.missed ? 'transparent' : ring.golden ? '#ffd700' : '#ffd166';
     ctx.shadowBlur = isNext ? 26 : 12;
-    ctx.strokeStyle = ring.missed ? 'rgba(180,160,160,0.35)' : isNext ? '#ffe29a' : '#ffb85c';
-    ctx.lineWidth = Math.max(2, radius * 0.09);
+    ctx.strokeStyle = ring.missed ? 'rgba(180,160,160,0.35)' : ring.golden ? '#ffd700' : isNext ? '#ffe29a' : '#ffb85c';
+    ctx.lineWidth = Math.max(2, radius * (ring.golden ? 0.14 : 0.09));
+    if (ring.golden && !ring.missed) { ctx.save(); ctx.strokeStyle = 'rgba(255,215,0,0.35)'; ctx.lineWidth = Math.max(3, radius * 0.3); ctx.beginPath(); ctx.arc(p.x, p.y, radius * pulse * 1.12, 0, Math.PI * 2); ctx.stroke(); ctx.restore(); }
     ctx.beginPath(); ctx.arc(p.x, p.y, radius * pulse, 0, Math.PI * 2); ctx.stroke();
     ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(255,255,255,0.75)';
@@ -959,6 +1007,18 @@ function drawHUD() {
     ctx.fillStyle = `rgba(255,209,102,${state.flash * 0.16})`;
     ctx.fillRect(0, 0, W, H);
   }
+  // Stage banner + crosswind readout.
+  if (state.stageT > 0) {
+    ctx.globalAlpha = clamp(state.stageT, 0, 1);
+    ctx.fillStyle = '#ffd166'; ctx.font = '800 30px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 10;
+    ctx.fillText(STAGES[state.stage].name, W / 2, H * 0.24);
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+  }
+  if (state.mode === 'flying' && Math.abs(state.wind) > 0.03) {
+    ctx.fillStyle = '#8be9ff'; ctx.font = '700 15px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(state.wind > 0 ? 'WIND >>>' : '<<< WIND', W / 2, H * 0.9);
+  }
 }
 
 /* ---------- title / pause / finish overlays ---------- */
@@ -990,12 +1050,16 @@ function render() {
   drawPlane();
   drawParticles();
   drawSpeedLines();
+  const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.42, W / 2, H / 2, Math.max(W, H) * 0.78);
+  vg.addColorStop(0, 'rgba(10,4,20,0)'); vg.addColorStop(1, 'rgba(10,4,20,0.42)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
   ctx.restore();
   drawHUD();
   if (state.mode === 'title') {
     overlay('DUSK CANYON FLIGHT', [
-      'Thread 12 glowing rings, grab ★ stars, dodge rock pillars & balloons.',
-      'Shave past obstacles for NEAR MISS +40 · chain rings for combo fire',
+      'Thread 12 rings across 3 sunset stages — Golden Hour to Twilight.',
+      'Golden gates +200 · dead-centre PERFECT +150 · near miss +40 · ★ +50',
+      'Stage 2 brings crosswind gusts. Dodge pillars & balloons, chain combos!',
       'Drag / mouse / WASD to steer · hold BOOST & BRAKE (or Shift / Space)',
       'P pause · R restart · M sound',
     ], 'Press Enter, click or tap to take off');
@@ -1003,7 +1067,9 @@ function render() {
     overlay('PAUSED', [`Score ${state.score} · Rings ${state.rings}/${RING_TOTAL}`], 'Press P to keep flying');
   } else if (state.mode === 'finished') {
     overlay(state.rings === RING_TOTAL ? 'PERFECT COURSE!' : 'FLIGHT COMPLETE', [
-      `Rings ${state.rings}/${RING_TOTAL} · ★ ${state.stars} · Near misses ${state.nearMiss} · Best combo x${state.bestCombo}`,
+      `Grade ${state.grade || '—'}`,
+      `Rings ${state.rings}/${RING_TOTAL} · Golden ${state.golds}/3 · Perfect ${state.perfects} · ★ ${state.stars}`,
+      `Near misses ${state.nearMiss} · Best combo x${state.bestCombo} · Time ${Math.round(state.time)}s`,
       `Final score ${state.score}`,
     ], 'Press Enter to fly again');
   }
@@ -1029,7 +1095,7 @@ if (shot) {
     const ring = rings[3];
     state.dist = ring.z - 780; state.x = Math.sin(ring.z / 2600) * 0.55 + ring.x * 0.7; state.y = ring.y;
     state.speed = 172; state.score = 790; state.rings = 3; state.combo = 3; state.time = 41;
-    state.stars = 7; state.nearMiss = 2; state.bank = 0.22; state.comboPulse = 0.7;
+    state.stars = 7; state.nearMiss = 2; state.bank = 0.22; state.comboPulse = 0.7; state.stage = 0;
     stars.forEach((st) => { if (st.z < state.dist) { st.taken = true; st.passed = true; } });
     burst(W * 0.44, H * 0.4, 22, ['#8be9ff', '#ffd166', '#fff3c4'], 240, 3.2);
     floater(W * 0.44, H * 0.33, 'NEAR MISS +40', '#8be9ff');
@@ -1039,7 +1105,7 @@ if (shot) {
   if (shot === 'end') {
     state.mode = 'finished'; state.dist = COURSE_END - 900;
     state.score = 2640; state.rings = 11; state.bestCombo = 6; state.time = 96; state.speed = 132;
-    state.stars = 24; state.nearMiss = 4;
+    state.stars = 24; state.nearMiss = 4; state.perfects = 5; state.golds = 3; state.grade = 'A — Sunset Pro'; state.stage = 2;
     rings.forEach((r, i) => { if (i < 11) r.taken = true; });
   }
   state.t = 3.2;
