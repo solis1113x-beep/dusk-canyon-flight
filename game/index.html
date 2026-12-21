@@ -61,6 +61,28 @@ const STAGES = [
   { name: 'STAGE 2 · EMBER CANYON', sky: ['#1d1238', '#5e2150', '#c94a34', '#f08a3c', '#46202e'], wind: 0.16 },
   { name: 'STAGE 3 · TWILIGHT FINALE', sky: ['#120c2c', '#3d1a4d', '#8e3358', '#e2703a', '#331a2c'], wind: 0.26 },
 ];
+/* Achievement system: six unlockable badges, toasted live and listed on
+   the finish screen. Combo tiers multiply ring score (x2 at combo 4+,
+   x3 at combo 8+). A shield orb absorbs one crash. Best score persists. */
+const ACHIEVEMENTS = [
+  { id: 'gold', label: '🏆 Golden Touch — first golden gate', test: () => state.golds >= 1 },
+  { id: 'perfect', label: '🎯 Sharpshooter — 3 perfect rings', test: () => state.perfects >= 3 },
+  { id: 'combo', label: '🔥 On Fire — combo x6', test: () => state.bestCombo >= 6 },
+  { id: 'near', label: '💨 Daredevil — 3 near misses', test: () => state.nearMiss >= 3 },
+  { id: 'stars', label: '★ Star Collector — 15 stars', test: () => state.stars >= 15 },
+  { id: 'ace', label: '✈ Canyon Ace — all 12 rings', test: () => state.rings >= RING_TOTAL },
+];
+function checkAchievements() {
+  for (const a of ACHIEVEMENTS) {
+    if (!state.achievements.includes(a.id) && a.test()) {
+      state.achievements.push(a.id);
+      state.toast = a.label; state.toastT = 3;
+      state.score += 100;
+      tone(880, 0.2, 'triangle', 0.09); tone(1174, 0.3, 'triangle', 0.09, null, 0.1);
+    }
+  }
+}
+const comboMult = () => state.combo >= 8 ? 3 : state.combo >= 4 ? 2 : 1;
 const stageOf = () => Math.min(2, Math.floor((state.rings + (state.mode === 'finished' ? 0 : 0)) / 4));
 const state = {
   mode: 'title',           // title | flying | paused | crashed | finished
@@ -74,10 +96,11 @@ const state = {
   dragId: null, dragSX: 0, dragSY: 0, dragDX: 0, dragDY: 0,
   message: '', messageT: 0, flash: 0, shake: 0,
   perfects: 0, golds: 0, stage: 0, stageT: 0, wind: 0, windT: 0, grade: '',
+  shield: false, best: 0, achievements: [], toast: '', toastT: 0, newBest: false,
   mouseX: 0.5, mouseY: 0.5, mouseSeen: false,
 };
 const keys = new Set();
-let rings = [], pillars = [], balloons = [], stars = [];
+let rings = [], pillars = [], balloons = [], stars = [], shields = [];
 const particles = [], floaters = [];
 function makeRings() {
   rings = [];
@@ -97,6 +120,8 @@ function makeRings() {
    is never blocked. */
 function makeCourse() {
   makeRings(); pillars = []; balloons = []; stars = [];
+  shields = [ { z: 3050, x: -0.35, y: 0.62, taken: false, passed: false },
+              { z: 7350, x: 0.4, y: 0.45, taken: false, passed: false } ];
   for (let i = 0; i < RING_TOTAL - 1; i++) {
     const zc = 1325 + i * 850;
     if (i % 2 === 0) {
@@ -121,13 +146,15 @@ function makeCourse() {
   }
 }
 makeCourse();
+try { state.best = Number(localStorage.getItem('dusk-canyon-best')) || 0; } catch (e) { state.best = 0; }
 const COURSE_END = 900 + RING_TOTAL * 850 + 700;
 
 function reset(full) {
   state.dist = 0; state.time = 0; state.x = 0; state.y = 0.52;
   state.vx = 0; state.vy = 0; state.speed = 118;
   if (full) { state.score = 0; state.rings = 0; state.combo = 0; state.bestCombo = 0; state.lives = 3;
-    state.stars = 0; state.nearMiss = 0; state.perfects = 0; state.golds = 0; state.stage = 0; state.stageT = 0; state.wind = 0; particles.length = 0; floaters.length = 0; makeCourse(); }
+    state.stars = 0; state.nearMiss = 0; state.perfects = 0; state.golds = 0; state.stage = 0; state.stageT = 0; state.wind = 0;
+    state.shield = false; state.achievements = []; state.toast = ''; state.newBest = false; particles.length = 0; floaters.length = 0; makeCourse(); }
   state.message = ''; state.shake = 0;
 }
 function say(text) { state.message = text; state.messageT = 2.2; statusEl.textContent = text; }
@@ -252,7 +279,7 @@ function floater(x, y, text, color) {
   if (floaters.length > 8) floaters.shift();
 }
 function nearMissBonus(x, y, label) {
-  state.nearMiss++; state.score += 40; state.comboPulse = 1;
+  state.nearMiss++; state.score += 40; state.comboPulse = 1; checkAchievements();
   floater(x, y, `NEAR MISS +40`, '#8be9ff');
   say(`${label} near miss! +40`);
   sfxNear();
@@ -262,6 +289,7 @@ function nearMissBonus(x, y, label) {
 function step(dt) {
   state.t += dt;
   if (state.messageT > 0) state.messageT -= dt;
+  if (state.toastT > 0) state.toastT -= dt;
   if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 2.4);
   if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 2);
   if (state.comboPulse > 0) state.comboPulse = Math.max(0, state.comboPulse - dt * 2.2);
@@ -331,7 +359,7 @@ function step(dt) {
         state.bestCombo = Math.max(state.bestCombo, state.combo);
         const centerDist = Math.hypot(dx, dy);
         const perfect = centerDist < ring.r * 0.32;
-        let gained = 100 + (state.combo - 1) * 25 + Math.round(state.speed / 6);
+        let gained = Math.round((100 + (state.combo - 1) * 25 + Math.round(state.speed / 6)) * comboMult());
         if (ring.golden) { gained += 200; state.golds++; }
         if (perfect) { gained += 150; state.perfects++; }
         state.score += gained; state.flash = 1; state.comboPulse = 1;
@@ -340,7 +368,7 @@ function step(dt) {
         floater(rp.x, rp.y - 30, `+${gained}`, ring.golden ? '#ffd700' : '#ffe29a');
         if (perfect) floater(rp.x, rp.y - 62, 'PERFECT +150', '#8be9ff');
         if (ring.golden) floater(rp.x, rp.y - 94, 'GOLDEN GATE +200', '#ffd700');
-        sfxRing(state.combo);
+        sfxRing(state.combo); checkAchievements();
         say(`Ring ${state.rings}/${RING_TOTAL}  +${gained}${state.combo > 1 ? `  combo x${state.combo}` : ''}`);
       } else {
         ring.missed = true; state.combo = 0;
@@ -359,6 +387,20 @@ function step(dt) {
       burst(sp.x, sp.y, 16, ['#fff3c4', '#ffd166', '#ffffff'], 190, 2.6);
       floater(sp.x, sp.y - 18, '★ +50', '#fff3c4');
       sfxStar();
+    }
+  }
+  // Shield orbs: fly through one to absorb your next crash.
+  for (const sh of shields) {
+    if (sh.taken || sh.passed || state.dist < sh.z) continue;
+    sh.passed = true;
+    const dx = state.x - (Math.sin(sh.z / 2600) * 0.55 + sh.x), dy = state.y - sh.y;
+    if (Math.hypot(dx, dy) < 0.26) {
+      sh.taken = true; state.shield = true;
+      const sp = project(Math.sin(sh.z / 2600) * 0.55 + sh.x, sh.y, 170);
+      burst(sp.x, sp.y, 26, ['#8be9ff', '#ffffff', '#3dd6ff'], 240, 3);
+      floater(sp.x, sp.y - 22, '🛡 SHIELD UP', '#8be9ff');
+      say('Shield up — it will absorb one crash.');
+      tone(659, 0.2, 'sine', 0.09); tone(988, 0.3, 'sine', 0.09, null, 0.09);
     }
   }
   // Rock pillars: clipping one costs a life; shaving past one pays a bonus.
@@ -403,6 +445,14 @@ function canyonHalfWidth(z) {
   return 1.08 - 0.16 * Math.sin(z / 2100) - Math.min(0.18, z / 90000);
 }
 function crash(cause) {
+  if (state.shield) {
+    state.shield = false; state.combo = 0; state.shake = 0.7;
+    state.x = Math.sin(state.dist / 2600) * 0.55; state.y = 0.55; state.vx = 0; state.vy = 0; state.speed = 104;
+    burst(W / 2, H * 0.72, 40, ['#8be9ff', '#ffffff', '#3dd6ff'], 300, 3.4);
+    say('Shield absorbed the crash!');
+    tone(440, 0.25, 'sine', 0.1, 880);
+    return;
+  }
   state.lives--; state.combo = 0; state.shake = 1;
   burst(W / 2, H * 0.72, 30, ['#ff9e5e', '#c94f2e', '#8a4a34'], 260, 3.6);
   sfxCrash();
@@ -418,8 +468,11 @@ function finish() {
   state.mode = 'finished';
   const bonus = (state.rings === RING_TOTAL ? 500 : 0) + state.lives * 50;
   state.score += bonus;
-  state.grade = state.score >= 4200 ? 'S — Canyon Ace' : state.score >= 3400 ? 'A — Sunset Pro'
-    : state.score >= 2600 ? 'B — Ring Runner' : state.score >= 1800 ? 'C — Canyon Cruiser' : 'D — Keep Practising';
+  checkAchievements();
+  if (state.score > state.best) { state.best = state.score; state.newBest = true;
+    try { localStorage.setItem('dusk-canyon-best', String(state.best)); } catch (e) {} }
+  state.grade = state.score >= 7500 ? 'S — Canyon Ace' : state.score >= 6000 ? 'A — Sunset Pro'
+    : state.score >= 4500 ? 'B — Ring Runner' : state.score >= 3000 ? 'C — Canyon Cruiser' : 'D — Keep Practising';
   say(`Course complete! ${state.rings}/${RING_TOTAL} rings, ★${state.stars}, score ${state.score}. Press Enter to fly again.`);
 }
 function altitudeFt() { return Math.round(420 + state.y * 2600); }
@@ -780,6 +833,25 @@ function drawSpeedLines() {
   }
 }
 
+function drawShields() {
+  for (const sh of shields) {
+    const dz = sh.z - state.dist;
+    if (dz < 40 || dz > 4200 || sh.taken) continue;
+    const p = project(Math.sin(sh.z / 2600) * 0.55 + sh.x, sh.y, dz);
+    const r = clamp(p.scale * 0.09, 4, 34) * (1 + Math.sin(state.t * 4) * 0.1);
+    ctx.save();
+    ctx.shadowColor = '#3dd6ff'; ctx.shadowBlur = 22;
+    const g = ctx.createRadialGradient(p.x - r * 0.3, p.y - r * 0.3, 1, p.x, p.y, r);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)'); g.addColorStop(0.45, 'rgba(139,233,255,0.75)');
+    g.addColorStop(1, 'rgba(61,214,255,0.12)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(190,245,255,0.9)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(p.x, p.y, r * 1.25, state.t * 2, state.t * 2 + 4.2); ctx.stroke();
+    ctx.fillStyle = '#e8fbff'; ctx.font = `700 ${Math.round(r * 0.9)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center'; ctx.fillText('🛡', p.x, p.y + r * 0.34);
+    ctx.restore();
+  }
+}
 function drawRings() {
   const sorted = [...rings].sort((a, b) => b.z - a.z);
   for (const ring of sorted) {
@@ -878,6 +950,24 @@ function drawPlane() {
   ctx.beginPath();
   ctx.moveTo(96, 30); ctx.lineTo(168, 27); ctx.lineTo(168, 27 - ail); ctx.lineTo(96, 30 - ail);
   ctx.closePath(); ctx.fill();
+  // Pilot silhouette, panel lines and exhaust glow for airframe detail.
+  ctx.fillStyle = 'rgba(24,18,36,0.85)';
+  ctx.beginPath(); ctx.arc(0, -38, 7, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, -24, 9, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,84,64,0.55)'; ctx.lineWidth = 1.4;
+  for (const px of [-150, -105, -60, 60, 105, 150]) {
+    ctx.beginPath(); ctx.moveTo(px, 6); ctx.lineTo(px, 28); ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(-190, 15); ctx.quadraticCurveTo(0, -4, 190, 15); ctx.stroke();
+  const exhaust = ctx.createRadialGradient(0, 66, 1, 0, 66, 26 + state.speed * 0.08);
+  exhaust.addColorStop(0, 'rgba(255,180,90,0.55)'); exhaust.addColorStop(1, 'rgba(255,120,60,0)');
+  ctx.fillStyle = exhaust; ctx.beginPath(); ctx.arc(0, 66, 26 + state.speed * 0.08, 0, Math.PI * 2); ctx.fill();
+  if (state.shield) { // shield bubble around the airframe
+    ctx.strokeStyle = `rgba(139,233,255,${0.55 + Math.sin(state.t * 5) * 0.2})`; ctx.lineWidth = 3;
+    ctx.shadowColor = '#3dd6ff'; ctx.shadowBlur = 18;
+    ctx.beginPath(); ctx.ellipse(0, 0, 215, 92, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
   // Propeller: blur disc plus two spinning blades and a hub.
   ctx.strokeStyle = 'rgba(255,240,220,0.4)'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.ellipse(0, -74, 58, 9, 0, 0, Math.PI * 2); ctx.stroke();
@@ -940,7 +1030,7 @@ function drawHUD() {
   if (state.combo > 1) {
     const pulse = 1 + state.comboPulse * 0.45;
     ctx.fillStyle = '#ffd166'; ctx.font = `800 ${Math.round(16 * pulse)}px system-ui, sans-serif`;
-    ctx.fillText(`COMBO x${state.combo} 🔥`, W - pad - 16, pad + 128);
+    ctx.fillText(`COMBO x${state.combo} 🔥 ${comboMult() > 1 ? 'SCORE x' + comboMult() : ''}`, W - pad - 16, pad + 128);
   } else if (state.nearMiss > 0) {
     ctx.fillStyle = '#8be9ff'; ctx.font = '700 14px system-ui, sans-serif';
     ctx.fillText(`Near misses ${state.nearMiss}`, W - pad - 16, pad + 128);
@@ -1007,6 +1097,18 @@ function drawHUD() {
     ctx.fillStyle = `rgba(255,209,102,${state.flash * 0.16})`;
     ctx.fillRect(0, 0, W, H);
   }
+  if (state.shield) {
+    ctx.fillStyle = '#8be9ff'; ctx.font = '700 15px system-ui, sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText('🛡 SHIELD', pad + 104, H - pad - 8);
+  }
+  if (state.toastT > 0 && state.toast) {
+    ctx.globalAlpha = clamp(state.toastT, 0, 1);
+    const tw = 430;
+    panel(W / 2 - tw / 2, H * 0.055, tw, 40);
+    ctx.fillStyle = '#ffe29a'; ctx.font = '700 16px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(state.toast + '  +100', W / 2, H * 0.055 + 26);
+    ctx.globalAlpha = 1;
+  }
   // Stage banner + crosswind readout.
   if (state.stageT > 0) {
     ctx.globalAlpha = clamp(state.stageT, 0, 1);
@@ -1046,6 +1148,7 @@ function render() {
   drawPillars();
   drawBalloons();
   drawStars();
+  drawShields();
   drawRings();
   drawPlane();
   drawParticles();
@@ -1061,7 +1164,7 @@ function render() {
       'Golden gates +200 · dead-centre PERFECT +150 · near miss +40 · ★ +50',
       'Stage 2 brings crosswind gusts. Dodge pillars & balloons, chain combos!',
       'Drag / mouse / WASD to steer · hold BOOST & BRAKE (or Shift / Space)',
-      'P pause · R restart · M sound',
+      'P pause · R restart · M sound' + (state.best ? ` · Best ${state.best}` : ''),
     ], 'Press Enter, click or tap to take off');
   } else if (state.mode === 'paused') {
     overlay('PAUSED', [`Score ${state.score} · Rings ${state.rings}/${RING_TOTAL}`], 'Press P to keep flying');
@@ -1070,7 +1173,8 @@ function render() {
       `Grade ${state.grade || '—'}`,
       `Rings ${state.rings}/${RING_TOTAL} · Golden ${state.golds}/3 · Perfect ${state.perfects} · ★ ${state.stars}`,
       `Near misses ${state.nearMiss} · Best combo x${state.bestCombo} · Time ${Math.round(state.time)}s`,
-      `Final score ${state.score}`,
+      `Achievements ${state.achievements.length}/6${state.achievements.length ? ' · ' + ACHIEVEMENTS.filter(a => state.achievements.includes(a.id)).map(a => a.label.split(' —')[0]).join(' ') : ''}`,
+      `Final score ${state.score}${state.newBest ? ' · ★ NEW BEST!' : state.best ? ' · Best ' + state.best : ''}`,
     ], 'Press Enter to fly again');
   }
 }
@@ -1105,7 +1209,7 @@ if (shot) {
   if (shot === 'end') {
     state.mode = 'finished'; state.dist = COURSE_END - 900;
     state.score = 2640; state.rings = 11; state.bestCombo = 6; state.time = 96; state.speed = 132;
-    state.stars = 24; state.nearMiss = 4; state.perfects = 5; state.golds = 3; state.grade = 'A — Sunset Pro'; state.stage = 2;
+    state.stars = 24; state.nearMiss = 4; state.perfects = 5; state.golds = 3; state.grade = 'A — Sunset Pro'; state.stage = 2; state.achievements = ['gold','perfect','combo','near','stars']; state.best = 2900;
     rings.forEach((r, i) => { if (i < 11) r.taken = true; });
   }
   state.t = 3.2;

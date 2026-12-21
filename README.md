@@ -19,7 +19,12 @@ with your combo, and boosting leaves wingtip contrails and speed lines.
 The lit instrument HUD shows altitude, airspeed and heading on a compass
 tape, plus an artificial horizon, course minimap with obstacle markers,
 progress bar, score, stars, combo, timer and lives; the finish screen
-grades your flight from D to S — Canyon Ace. Steer by dragging (touch,
+grades your flight from D to S — Canyon Ace, lists your unlocked
+achievements (six badges: Golden Touch, Sharpshooter, On Fire, Daredevil,
+Star Collector, Canyon Ace, each +100 with a live toast), and remembers
+your best score between sessions. Combo tiers multiply ring score (x2 at
+combo 4+, x3 at combo 8+), and two shield orbs on the course absorb one
+crash each, wrapping the plane in a glowing bubble. Steer by dragging (touch,
 pen or mouse), with the mouse, or with WASD / arrow keys; hold the
 on-screen BOOST / BRAKE buttons (or Shift / Space) for speed control.
 P pauses, R restarts and M toggles sound — engine hum, ring chimes, star
